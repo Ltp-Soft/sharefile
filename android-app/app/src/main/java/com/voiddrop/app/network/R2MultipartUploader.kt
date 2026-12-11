@@ -7,6 +7,7 @@ import com.google.gson.Gson
 import com.voiddrop.app.data.CompletedPart
 import com.voiddrop.app.data.FilesListResponse
 import com.voiddrop.app.data.MultipartInitResponse
+import com.voiddrop.app.data.MultipartPartTarget
 import com.voiddrop.app.data.RegisterResponse
 import com.voiddrop.app.data.StreamUrlResponse
 import com.voiddrop.app.data.VoidFile

@@ -325,8 +325,8 @@ class FloatingVoidService : Service() {
             val consent = Intent(this, ScreenCaptureConsentActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra(ScreenCaptureConsentActivity.EXTRA_MODE, ZeroStorageCaptureService.ACTION_START_RECORD)
-                putExtra(ScreenCaptureConsentActivity.EXTRA_ANCHOR_X, cx)
-                putExtra(ScreenCaptureConsentActivity.EXTRA_ANCHOR_Y, cy)
+                putExtra(ZeroStorageCaptureService.EXTRA_ANCHOR_X, cx)
+                putExtra(ZeroStorageCaptureService.EXTRA_ANCHOR_Y, cy)
             }
             startActivity(consent)
         }

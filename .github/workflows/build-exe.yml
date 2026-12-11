@@ -1,0 +1,56 @@
+name: Build VoidSync Windows EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pc-client-exe/**'
+      - '.github/workflows/build-exe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: pc-client-exe/src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build VoidSync-Setup.exe (NSIS)
+        working-directory: pc-client-exe
+        run: cargo tauri build --bundles nsis
+
+      - name: Normalize Installer Filename
+        shell: pwsh
+        run: |
+          $nsisDir = "pc-client-exe/src-tauri/target/release/bundle/nsis"
+          $exe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS installer not found in $nsisDir" }
+          Copy-Item -Path $exe.FullName -Destination "VoidSync-Setup.exe" -Force
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoidSync-Setup-exe
+          path: VoidSync-Setup.exe
+
+      - name: Publish to GitHub Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Void Dropzone Latest Builds
+          files: VoidSync-Setup.exe
+          make_latest: true

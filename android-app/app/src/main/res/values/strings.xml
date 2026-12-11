@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">VoidDrop</string>
+    <string name="notification_listener_desc">Intercepts links and document alerts from Zalo, Messenger, and Telegram into your Void Dropzone.</string>
+</resources>

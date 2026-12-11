@@ -1,0 +1,23 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+*.log
+
+# Rust / Tauri
+pc-client-exe/src-tauri/target/
+
+# Android / Gradle
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/.idea/
+*.iml
+*.jks
+*.keystore
+
+# OS & Editor
+.DS_Store
+Thumbs.db

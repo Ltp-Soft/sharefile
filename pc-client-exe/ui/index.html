@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VoidSync — PC Dropzone Daemon</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <div>
+          <h1>VOIDSYNC PC CLIENT</h1>
+          <p class="sub">Zero-RAM Chunked Sync &amp; Windows Explorer Integration</p>
+        </div>
+        <span id="statusBadge" class="badge badge-warn">Chưa kết nối</span>
+      </header>
+
+      <section class="card">
+        <h2>1. Kết nối Thiết bị PC</h2>
+        <div class="grid">
+          <label>
+            Server API URL
+            <input id="serverUrl" type="url" placeholder="https://void.ltp-soft.com" />
+          </label>
+          <label>
+            Device ID (duy nhất mỗi PC)
+            <input id="deviceId" type="text" placeholder="pc-home hoặc pc-office" />
+          </label>
+          <label>
+            Tên hiển thị (VD: PC-HOME / PC-OFFICE)
+            <input id="deviceName" type="text" placeholder="PC-HOME" />
+          </label>
+          <label>
+            Access PIN (ACCESS_SECRET)
+            <input id="pinInput" type="password" placeholder="Nhập ACCESS_SECRET..." />
+          </label>
+        </div>
+        <div class="row">
+          <button id="btnRegister" class="btn btn-primary">Đăng ký / Kết nối PC</button>
+          <span id="authMsg" class="msg"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>2. Thư mục Sandbox &amp; Tích hợp Windows</h2>
+        <div class="row">
+          <input id="sandboxDir" type="text" class="grow" placeholder="D:\VoidDropzone" />
+          <button id="btnBrowseSandbox" class="btn">Chọn thư mục</button>
+          <button id="btnOpenSandbox" class="btn">Mở thư mục</button>
+        </div>
+        <div class="grid two" style="margin-top: 12px">
+          <label>
+            Chu kỳ kiểm tra (giây)
+            <input id="pollInterval" type="number" min="5" value="15" />
+          </label>
+          <div class="row end">
+            <button id="btnSaveSettings" class="btn btn-primary">Lưu cấu hình</button>
+          </div>
+        </div>
+        <div class="toggles">
+          <label class="toggle">
+            <input id="chkContextMenu" type="checkbox" />
+            <span>Thêm menu chuột phải Explorer: <strong>"Send to Void Dropzone"</strong></span>
+          </label>
+          <label class="toggle">
+            <input id="chkAutoStart" type="checkbox" />
+            <span>Tự động chạy ngầm System Tray khi khởi động Windows</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row between">
+          <h2>3. Đồng bộ &amp; Tải lên nhanh</h2>
+          <div class="row">
+            <button id="btnSyncNow" class="btn">Đồng bộ ngay</button>
+            <button id="btnUploadFile" class="btn btn-cyan">Gửi tệp lên Void</button>
+          </div>
+        </div>
+        <pre id="logsBox" class="logs"></pre>
+      </section>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

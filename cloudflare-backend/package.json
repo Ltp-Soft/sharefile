@@ -1,0 +1,20 @@
+{
+  "name": "@void-dropzone/api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config ../wrangler.toml",
+    "deploy": "wrangler deploy --config ../wrangler.toml",
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types --config ../wrangler.toml ./src/worker-configuration.d.ts"
+  },
+  "dependencies": {
+    "hono": "^4.7.10"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250408.0",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.12.0"
+  }
+}

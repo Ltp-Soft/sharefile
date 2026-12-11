@@ -1,0 +1,14 @@
+<resources>
+    <style name="Theme.VoidDrop" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#07070D</item>
+        <item name="android:statusBarColor">#07070D</item>
+        <item name="android:navigationBarColor">#07070D</item>
+    </style>
+    <style name="Theme.VoidDrop.Transparent" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+</resources>

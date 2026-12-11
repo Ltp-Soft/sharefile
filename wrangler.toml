@@ -1,0 +1,38 @@
+name = "void-dropzone-api"
+main = "cloudflare-backend/src/index.ts"
+workers_dev = true
+compatibility_date = "2026-12-11"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[triggers]
+crons = ["0 3 * * *"]
+
+[vars]
+ENVIRONMENT = "production"
+ALLOWED_ORIGINS = "https://void.ltp-soft.com,https://share.ltp-soft.com,https://void-dropzone-web.pages.dev,http://localhost:5173,http://127.0.0.1:5173"
+PUBLIC_API_BASE = "https://void.ltp-soft.com"
+R2_BUCKET_NAME = "void-dropzone-files"
+
+[[r2_buckets]]
+binding = "VOID_BUCKET"
+bucket_name = "void-dropzone-files"
+
+[[durable_objects.bindings]]
+name = "VOID_DB"
+class_name = "VoidDb"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["VoidDb"]
+
+# Optional D1 binding (if you also provision a D1 database via Dashboard/CLI):
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "void_dropzone_db"
+# database_id = "YOUR_D1_DATABASE_ID"

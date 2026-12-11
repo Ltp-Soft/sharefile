@@ -7,6 +7,7 @@ dist/
 
 # Rust / Tauri
 pc-client-exe/src-tauri/target/
+VoidSync/
 
 # Android / Gradle
 android-app/.gradle/

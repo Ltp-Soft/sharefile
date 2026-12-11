@@ -47,10 +47,12 @@ jobs:
           name: VoidSync-Setup-exe
           path: VoidSync-Setup.exe
 
-      - name: Publish to GitHub Release (latest)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Void Dropzone Latest Builds
-          files: VoidSync-Setup.exe
-          make_latest: true
+      - name: Publish Windows EXE Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="windows-v1.0.${{ github.run_number }}"
+          gh release create "$TAG" VoidSync-Setup.exe \
+            --title "VoidSync Windows Setup ($TAG)" \
+            --notes "Automated Windows EXE build from commit ${{ github.sha }}" \
+            --latest

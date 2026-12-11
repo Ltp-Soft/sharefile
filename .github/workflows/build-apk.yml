@@ -56,12 +56,12 @@ jobs:
           name: VoidDrop-apk
           path: VoidDrop.apk
 
-      - name: Publish to GitHub Release (latest)
+      - name: Publish Android APK Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest VoidDrop.apk --clobber
-          else
-            gh release create latest VoidDrop.apk --title "Void Dropzone Latest Builds" --notes "Automated CI builds" --latest
-          fi
+          TAG="android-v1.0.${{ github.run_number }}"
+          gh release create "$TAG" VoidDrop.apk \
+            --title "VoidDrop Android APK ($TAG)" \
+            --notes "Automated Android APK build from commit ${{ github.sha }}" \
+            --latest

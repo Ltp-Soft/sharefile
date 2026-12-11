@@ -25,24 +25,40 @@ interface GitHubRelease {
   assets: GitHubAsset[];
 }
 
+interface ResolvedAsset {
+  tagName: string;
+  htmlUrl: string;
+  asset: GitHubAsset;
+}
+
 const REPO_URL = 'https://github.com/Ltp-Soft/sharefile';
 const RELEASES_URL = `${REPO_URL}/releases`;
 
+function findNewestAsset(releases: GitHubRelease[], ext: string): ResolvedAsset | null {
+  for (const rel of releases) {
+    const match = (rel.assets || []).find((a) => a.name.toLowerCase().endsWith(ext));
+    if (match) {
+      return { tagName: rel.tag_name, htmlUrl: rel.html_url, asset: match };
+    }
+  }
+  return null;
+}
+
 export const DownloadsHub: React.FC<{ serverOrigin: string }> = ({ serverOrigin }) => {
-  const [release, setRelease] = useState<GitHubRelease | null>(null);
+  const [releases, setReleases] = useState<GitHubRelease[]>([]);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    fetch('https://api.github.com/repos/Ltp-Soft/sharefile/releases/latest')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: GitHubRelease | null) => {
-        if (data && Array.isArray(data.assets)) setRelease(data);
+    fetch('https://api.github.com/repos/Ltp-Soft/sharefile/releases?per_page=15')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data: GitHubRelease[]) => {
+        if (Array.isArray(data)) setReleases(data);
       })
       .catch(() => {});
   }, []);
 
-  const exeAsset = release?.assets.find((a) => a.name.toLowerCase().endsWith('.exe'));
-  const apkAsset = release?.assets.find((a) => a.name.toLowerCase().endsWith('.apk'));
+  const exeInfo = findNewestAsset(releases, '.exe');
+  const apkInfo = findNewestAsset(releases, '.apk');
 
   const copyServerUrl = () => {
     navigator.clipboard?.writeText(serverOrigin);
@@ -66,13 +82,13 @@ export const DownloadsHub: React.FC<{ serverOrigin: string }> = ({ serverOrigin 
             </p>
           </div>
           <a
-            href={release?.html_url || RELEASES_URL}
+            href={RELEASES_URL}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-white/10"
           >
             <ExternalLink className="h-4 w-4" />
-            {release ? `Release ${release.tag_name}` : 'GitHub Releases'}
+            {releases[0] ? `Mới nhất: ${releases[0].tag_name}` : 'GitHub Releases'}
           </a>
         </div>
 
@@ -116,10 +132,12 @@ export const DownloadsHub: React.FC<{ serverOrigin: string }> = ({ serverOrigin 
           </div>
           <div className="mt-6 flex items-center justify-between gap-3 border-t border-white/10 pt-4">
             <span className="text-xs text-slate-400">
-              {exeAsset ? `${exeAsset.name} · ${formatBytes(exeAsset.size)}` : 'Tự động build qua GitHub Actions'}
+              {exeInfo
+                ? `${exeInfo.tagName} · ${formatBytes(exeInfo.asset.size)}`
+                : 'Đang đồng bộ từ GitHub Releases...'}
             </span>
             <a
-              href={exeAsset?.browser_download_url || `${RELEASES_URL}/latest/download/VoidSync-Setup.exe`}
+              href={exeInfo?.asset.browser_download_url || RELEASES_URL}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-violet-900/40 hover:bg-violet-500"
@@ -151,10 +169,12 @@ export const DownloadsHub: React.FC<{ serverOrigin: string }> = ({ serverOrigin 
           </div>
           <div className="mt-6 flex items-center justify-between gap-3 border-t border-white/10 pt-4">
             <span className="text-xs text-slate-400">
-              {apkAsset ? `${apkAsset.name} · ${formatBytes(apkAsset.size)}` : 'Tự động build qua GitHub Actions'}
+              {apkInfo
+                ? `${apkInfo.tagName} · ${formatBytes(apkInfo.asset.size)}`
+                : 'Đang đồng bộ từ GitHub Releases...'}
             </span>
             <a
-              href={apkAsset?.browser_download_url || `${RELEASES_URL}/latest/download/VoidDrop.apk`}
+              href={apkInfo?.asset.browser_download_url || RELEASES_URL}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-cyan-900/40 hover:bg-cyan-500"

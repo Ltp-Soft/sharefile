@@ -57,9 +57,11 @@ jobs:
           path: VoidDrop.apk
 
       - name: Publish to GitHub Release (latest)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: Void Dropzone Latest Builds
-          files: VoidDrop.apk
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest VoidDrop.apk --clobber
+          else
+            gh release create latest VoidDrop.apk --title "Void Dropzone Latest Builds" --notes "Automated CI builds" --latest
+          fi

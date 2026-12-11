@@ -1,20 +1,18 @@
 package com.voiddrop.app.ui
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.lifecycle.lifecycleScope
 import com.voiddrop.app.data.VoidPrefs
-import com.voiddrop.app.network.R2MultipartUploader
-import com.voiddrop.app.service.RiftSpriteOverlay
-import kotlinx.coroutines.launch
+import com.voiddrop.app.service.QuickUploadService
 
 /**
- * Transparent Share Target for ACTION_SEND / ACTION_SEND_MULTIPLE:
- * bypasses local gallery storage and streams shared files/links directly to R2
- * while firing the 32-frame Dimensional Rift & Witch Hand sprite overlay.
+ * Transparent Share Target & Open-With Handler (ACTION_SEND, ACTION_SEND_MULTIPLE, ACTION_VIEW).
+ * Collects URIs from EXTRA_STREAM, intent.data, and intent.clipData (used by Zalo, Messenger, Files)
+ * and streams them in QuickUploadService without copying to local gallery storage.
  */
 class ShareTargetActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,45 +25,48 @@ class ShareTargetActivity : ComponentActivity() {
             return
         }
 
-        val dm = resources.displayMetrics
-        RiftSpriteOverlay.play(this, dm.widthPixels / 2f, dm.heightPixels / 2f, prefs.riftDurationMs())
+        val uris = LinkedHashSet<Uri>()
+        intent?.data?.let { uris.add(it) }
 
-        lifecycleScope.launch {
-            var uploadedCount = 0
-            var errorMsg: String? = null
+        @Suppress("DEPRECATION")
+        intent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
 
-            when (intent?.action) {
-                Intent.ACTION_SEND -> {
-                    @Suppress("DEPRECATION")
-                    val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-                    if (streamUri != null) {
-                        val res = R2MultipartUploader.uploadUriMultipart(this@ShareTargetActivity, prefs, streamUri)
-                        if (res.isSuccess) uploadedCount++ else errorMsg = res.exceptionOrNull()?.message
-                    } else if (!sharedText.isNullOrBlank()) {
-                        val isUrl = sharedText.trim().startsWith("http")
-                        val name = if (isUrl) "shared-link-${System.currentTimeMillis()}.url" else "shared-note-${System.currentTimeMillis()}.txt"
-                        val res = R2MultipartUploader.uploadQuickText(prefs, name, sharedText)
-                        if (res.isSuccess) uploadedCount++ else errorMsg = res.exceptionOrNull()?.message
-                    }
-                }
-                Intent.ACTION_SEND_MULTIPLE -> {
-                    @Suppress("DEPRECATION")
-                    val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
-                    for (uri in uris) {
-                        val res = R2MultipartUploader.uploadUriMultipart(this@ShareTargetActivity, prefs, uri)
-                        if (res.isSuccess) uploadedCount++ else errorMsg = res.exceptionOrNull()?.message
-                    }
-                }
+        @Suppress("DEPRECATION")
+        intent?.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+
+        intent?.clipData?.let { cd ->
+            for (i in 0 until cd.itemCount) {
+                cd.getItemAt(i).uri?.let { uris.add(it) }
             }
-
-            val toastText = if (uploadedCount > 0) {
-                "VoidDrop: Đã đẩy $uploadedCount mục thẳng lên R2!"
-            } else {
-                "VoidDrop lỗi: ${errorMsg ?: "Không có dữ liệu hợp lệ"}"
-            }
-            Toast.makeText(this@ShareTargetActivity, toastText, Toast.LENGTH_SHORT).show()
-            finish()
         }
+
+        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+
+        if (uris.isEmpty() && sharedText.isNullOrBlank()) {
+            Toast.makeText(this, "VoidDrop: Không tìm thấy file hoặc liên kết để gửi", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+
+        val dm = resources.displayMetrics
+        val uriList = uris.toList()
+        val svcIntent = Intent(this, QuickUploadService::class.java).apply {
+            putExtra(QuickUploadService.EXTRA_ANCHOR_X, dm.widthPixels / 2f)
+            putExtra(QuickUploadService.EXTRA_ANCHOR_Y, dm.heightPixels / 2f)
+            if (uriList.isNotEmpty()) {
+                val clip = ClipData.newUri(contentResolver, "VoidShare", uriList[0])
+                for (i in 1 until uriList.size) {
+                    clip.addItem(ClipData.Item(uriList[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (!sharedText.isNullOrBlank()) {
+                putExtra(QuickUploadService.EXTRA_TEXT_PAYLOAD, sharedText)
+            }
+        }
+
+        startForegroundService(svcIntent)
+        finish()
     }
 }

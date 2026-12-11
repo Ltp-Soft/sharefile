@@ -179,6 +179,44 @@ object R2MultipartUploader {
         runCatching {
             val token = prefs.jwt ?: error("Not authenticated")
             val meta = resolveUriMetadata(context, uri)
+
+            // If ContentProvider (e.g. Zalo/Messenger) doesn't report size, stream dynamically in 10MB chunks
+            if (meta.sizeBytes <= 0L) {
+                val session = LiveMultipartStreamSession.start(
+                    prefs = prefs,
+                    fileName = meta.displayName,
+                    mimeType = meta.mimeType,
+                    maxParts = 512,
+                    partSizeBytes = CHUNK_SIZE_BYTES,
+                )
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: error("Cannot open stream for $uri")
+                try {
+                    input.use { stream ->
+                        val buf = ByteArray(CHUNK_SIZE_BYTES)
+                        var partIdx = 0
+                        while (true) {
+                            val bytesRead = readFullChunk(stream, buf)
+                            if (bytesRead == 0) {
+                                if (partIdx == 0) {
+                                    session.uploadNextChunk(ByteArray(0))
+                                }
+                                break
+                            }
+                            partIdx += 1
+                            val chunk = if (bytesRead == buf.size) buf else buf.copyOf(bytesRead)
+                            session.uploadNextChunk(chunk)
+                            onProgress?.invoke(partIdx, partIdx)
+                        }
+                    }
+                    session.finish()
+                    return@runCatching
+                } catch (t: Throwable) {
+                    session.abort()
+                    throw t
+                }
+            }
+
             val partCount = max(1, ceil(max(1L, meta.sizeBytes).toDouble() / CHUNK_SIZE_BYTES).toInt())
 
             val initPayload = JSONObject().apply {
@@ -337,13 +375,19 @@ object R2MultipartUploader {
         }
 
         companion object {
-            fun start(prefs: VoidPrefs, fileName: String, mimeType: String, maxParts: Int = 120): LiveMultipartStreamSession {
+            fun start(
+                prefs: VoidPrefs,
+                fileName: String,
+                mimeType: String,
+                maxParts: Int = 120,
+                partSizeBytes: Int = 5 * 1024 * 1024,
+            ): LiveMultipartStreamSession {
                 val token = prefs.jwt ?: error("Not authenticated")
                 val payload = JSONObject().apply {
                     put("fileName", fileName)
-                    put("sizeBytes", maxParts.toLong() * 5L * 1024L * 1024L)
+                    put("sizeBytes", maxParts.toLong() * partSizeBytes.toLong())
                     put("mimeType", mimeType)
-                    put("partSize", 5 * 1024 * 1024)
+                    put("partSize", partSizeBytes)
                     put("partCount", maxParts)
                 }
                 val req = Request.Builder()
@@ -385,17 +429,27 @@ object R2MultipartUploader {
     private data class UriMeta(val displayName: String, val sizeBytes: Long, val mimeType: String)
 
     private fun resolveUriMetadata(context: Context, uri: Uri): UriMeta {
-        var name = "void-share-${System.currentTimeMillis()}"
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "void-share-${System.currentTimeMillis()}"
         var size = 0L
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                    }
+                }
+        }
+        if (size <= 0L) {
+            runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    if (afd.length > 0L) size = afd.length
                 }
             }
+        }
         val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
         return UriMeta(name, size, mime)
     }

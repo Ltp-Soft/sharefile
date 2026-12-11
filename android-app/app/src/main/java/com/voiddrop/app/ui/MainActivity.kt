@@ -49,8 +49,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,6 +66,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.voiddrop.app.data.VoidFile
 import com.voiddrop.app.data.VoidPrefs
 import com.voiddrop.app.network.R2MultipartUploader
@@ -73,6 +78,12 @@ import com.voiddrop.app.service.RiftSpriteOverlay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_OPEN_PICKER = "open_picker"
+    }
+
+    private var openPickerSignal = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = VoidPrefs(this)
@@ -88,6 +99,10 @@ class MainActivity : ComponentActivity() {
             startForegroundService(Intent(this, FloatingVoidService::class.java))
         }
 
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PICKER, false) == true) {
+            openPickerSignal.intValue += 1
+        }
+
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -98,16 +113,24 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF07070D)) {
-                    VoidDropScreen(prefs)
+                    VoidDropScreen(prefs, openPickerSignal.intValue)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_PICKER, false)) {
+            openPickerSignal.intValue += 1
         }
     }
 }
 
 @Composable
-private fun VoidDropScreen(prefs: VoidPrefs) {
+private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     var jwt by remember { mutableStateOf(prefs.jwt) }
@@ -117,11 +140,12 @@ private fun VoidDropScreen(prefs: VoidPrefs) {
     var authStatus by remember { mutableStateOf<String?>(null) }
 
     var files by remember { mutableStateOf<List<VoidFile>>(emptyList()) }
-    var activePcCount by remember { mutableStateOf(0) }
+    var activePcCount by remember { mutableIntStateOf(0) }
     var uploadProgressText by remember { mutableStateOf<String?>(null) }
 
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var notifListenerGranted by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
+    var orbRunning by remember { mutableStateOf(FloatingVoidService.isRunning) }
     var fastRift by remember { mutableStateOf(prefs.fastRiftAnimation) }
     var interceptZalo by remember { mutableStateOf(prefs.interceptZalo) }
     var interceptMessenger by remember { mutableStateOf(prefs.interceptMessenger) }
@@ -156,6 +180,29 @@ private fun VoidDropScreen(prefs: VoidPrefs) {
         }
     }
 
+    LaunchedEffect(openPickerTrigger) {
+        if (openPickerTrigger > 0 && !jwt.isNullOrBlank()) {
+            pickerLauncher.launch("*/*")
+        }
+    }
+
+    // Auto-refresh permissions and start Floating Orb immediately when user returns from Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val canOverlay = Settings.canDrawOverlays(context)
+                overlayGranted = canOverlay
+                notifListenerGranted = isNotificationListenerEnabled(context)
+                if (canOverlay && prefs.floatingEnabled && !FloatingVoidService.isRunning) {
+                    context.startForegroundService(Intent(context, FloatingVoidService::class.java))
+                }
+                orbRunning = FloatingVoidService.isRunning || (canOverlay && prefs.floatingEnabled)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(jwt) {
         if (!jwt.isNullOrBlank()) {
             refreshFeed()
@@ -176,7 +223,7 @@ private fun VoidDropScreen(prefs: VoidPrefs) {
             ) {
                 Column {
                     Text("VOID DROPZONE", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("Zero-Storage Android Power App", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                    Text("Zero-Storage Android Power App v1.1", fontSize = 12.sp, color = Color(0xFF94A3B8))
                 }
                 if (!jwt.isNullOrBlank()) {
                     OutlinedButton(onClick = {
@@ -253,7 +300,17 @@ private fun VoidDropScreen(prefs: VoidPrefs) {
                         .border(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.3f), RoundedCornerShape(16.dp)),
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Bảng điều khiển Floating Orb & Permissions", fontWeight = FontWeight.SemiBold, color = Color(0xFFC4B5FD))
+                        Text(
+                            if (orbRunning && overlayGranted) {
+                                "Bong bóng nổi: ĐANG BẬT (Chạm orb trên cạnh màn hình)"
+                            } else {
+                                "Bảng điều khiển Bong Bóng Nổi & Quyền Hệ Thống"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (orbRunning && overlayGranted) Color(0xFF6EE7B7) else Color(0xFFC4B5FD),
+                            fontSize = 13.sp,
+                        )
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
@@ -265,15 +322,30 @@ private fun VoidDropScreen(prefs: VoidPrefs) {
                                                 Uri.parse("package:${context.packageName}"),
                                             )
                                         )
+                                    } else if (FloatingVoidService.isRunning) {
+                                        context.startService(
+                                            Intent(context, FloatingVoidService::class.java)
+                                                .setAction(FloatingVoidService.ACTION_STOP_ORB)
+                                        )
+                                        orbRunning = false
+                                        Toast.makeText(context, "Đã tắt Void Orb", Toast.LENGTH_SHORT).show()
                                     } else {
                                         prefs.floatingEnabled = true
                                         context.startForegroundService(Intent(context, FloatingVoidService::class.java))
-                                        Toast.makeText(context, "Đã bật Floating Void Orb!", Toast.LENGTH_SHORT).show()
+                                        orbRunning = true
+                                        Toast.makeText(context, "Đã bật bong bóng nổi Void Orb!", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(if (overlayGranted) "Bật Void Orb" else "Cấp Overlay", fontSize = 12.sp)
+                                Text(
+                                    when {
+                                        !overlayGranted -> "1. Cấp Overlay"
+                                        orbRunning -> "Tắt Void Orb"
+                                        else -> "Bật Void Orb"
+                                    },
+                                    fontSize = 12.sp,
+                                )
                             }
                             OutlinedButton(
                                 onClick = {
@@ -307,9 +379,26 @@ private fun VoidDropScreen(prefs: VoidPrefs) {
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                if (notifListenerGranted) "Notification Interceptor: ĐÃ BẬT" else "Cấp quyền đọc Link Zalo / Messenger",
+                                if (notifListenerGranted) "Bắt Link Zalo / Messenger: ĐÃ BẬT" else "2. Cấp quyền đọc Link Zalo / Messenger",
                                 fontSize = 12.sp,
                             )
+                        }
+
+                        // Android 13+ Restricted Settings helper for sideloaded APKs
+                        if (!notifListenerGranted || !overlayGranted) {
+                            OutlinedButton(
+                                onClick = {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${context.packageName}"),
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Mở Thông tin App (Bật 'Cho phép cài đặt bị hạn chế' trên Android 13+)", fontSize = 11.sp)
+                            }
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -357,6 +446,7 @@ private fun VoidDropScreen(prefs: VoidPrefs) {
                     IconButton(onClick = {
                         notifListenerGranted = isNotificationListenerEnabled(context)
                         overlayGranted = Settings.canDrawOverlays(context)
+                        orbRunning = FloatingVoidService.isRunning
                         refreshFeed()
                     }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color(0xFF22D3EE))

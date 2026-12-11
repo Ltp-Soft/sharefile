@@ -42,13 +42,53 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build VoidDrop.apk
+      - name: Build Release APK (Unsigned)
         working-directory: android-app
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleRelease --no-daemon
 
-      - name: Normalize APK Filename
+      - name: Zipalign & Sign Release APK (v1 + v2 + v3)
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          cp android-app/app/build/outputs/apk/debug/app-debug.apk VoidDrop.apk
+          BT_DIR="$ANDROID_HOME/build-tools/35.0.0"
+          KEYSTORE_PATH="/tmp/voiddrop-release.jks"
+          KS_PASS="${ANDROID_KEYSTORE_PASS:-VoidDropRelease2026!}"
+          KS_ALIAS="${ANDROID_KEY_ALIAS:-voiddrop}"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$KS_PASS" \
+              -keypass "$KS_PASS" \
+              -alias "$KS_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=VoidDrop, OU=Mobile, O=Ltp-Soft, C=VN"
+          fi
+
+          UNSIGNED_APK="android-app/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK="$(find android-app/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          fi
+
+          "$BT_DIR/zipalign" -p -f -v 4 "$UNSIGNED_APK" /tmp/app-release-aligned.apk
+          "$BT_DIR/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KS_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out VoidDrop.apk \
+            /tmp/app-release-aligned.apk
+
+          "$BT_DIR/apksigner" verify --verbose VoidDrop.apk
+          rm -f "$KEYSTORE_PATH" /tmp/app-release-aligned.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
@@ -63,5 +103,5 @@ jobs:
           TAG="android-v1.0.${{ github.run_number }}"
           gh release create "$TAG" VoidDrop.apk \
             --title "VoidDrop Android APK ($TAG)" \
-            --notes "Automated Android APK build from commit ${{ github.sha }}" \
+            --notes "Release-signed VoidDrop.apk from commit ${{ github.sha }}" \
             --latest

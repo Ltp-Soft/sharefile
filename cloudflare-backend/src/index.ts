@@ -115,6 +115,140 @@ app.get('/api/health', async (c) => {
   });
 });
 
+interface GitHubReleaseItem {
+  tag_name: string;
+  name: string;
+  published_at: string;
+  html_url: string;
+  assets: Array<{
+    name: string;
+    size: number;
+    browser_download_url: string;
+    updated_at: string;
+  }>;
+}
+
+async function fetchGitHubReleases(): Promise<GitHubReleaseItem[]> {
+  const res = await fetch(
+    'https://api.github.com/repos/Ltp-Soft/sharefile/releases?per_page=15',
+    {
+      headers: {
+        'User-Agent': 'VoidDropzone-Worker/1.0',
+        Accept: 'application/vnd.github+json',
+      },
+      cf: { cacheTtl: 60, cacheEverything: true },
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`GitHub Releases API returned HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as GitHubReleaseItem[];
+  return Array.isArray(data) ? data : [];
+}
+
+function findLatestReleaseAsset(releases: GitHubReleaseItem[], ext: string) {
+  for (const rel of releases) {
+    const asset = (rel.assets || []).find((a) => a.name.toLowerCase().endsWith(ext));
+    if (asset) {
+      return {
+        tagName: rel.tag_name,
+        releaseName: rel.name,
+        publishedAt: rel.published_at,
+        htmlUrl: rel.html_url,
+        asset,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Public release metadata endpoint (same-origin so client browsers avoid GitHub API rate limits).
+ */
+app.get('/api/releases/latest', async (c) => {
+  try {
+    const releases = await fetchGitHubReleases();
+    const apk = findLatestReleaseAsset(releases, '.apk');
+    const exe = findLatestReleaseAsset(releases, '.exe');
+    return c.json({
+      ok: true,
+      apk: apk
+        ? {
+            tagName: apk.tagName,
+            name: apk.asset.name,
+            size: apk.asset.size,
+            publishedAt: apk.publishedAt,
+            downloadUrl: '/api/releases/VoidDrop.apk',
+            githubUrl: apk.asset.browser_download_url,
+          }
+        : null,
+      exe: exe
+        ? {
+            tagName: exe.tagName,
+            name: exe.asset.name,
+            size: exe.asset.size,
+            publishedAt: exe.publishedAt,
+            downloadUrl: '/api/releases/VoidSync-Setup.exe',
+            githubUrl: exe.asset.browser_download_url,
+          }
+        : null,
+    });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : 'Failed to query releases' },
+      502
+    );
+  }
+});
+
+async function streamReleaseBinary(
+  ext: '.apk' | '.exe',
+  contentType: string,
+  downloadName: string
+): Promise<Response> {
+  const releases = await fetchGitHubReleases();
+  const match = findLatestReleaseAsset(releases, ext);
+  if (!match) {
+    return Response.json({ ok: false, error: `No ${ext} asset published yet` }, { status: 404 });
+  }
+
+  const upstream = await fetch(match.asset.browser_download_url, {
+    redirect: 'follow',
+    headers: { 'User-Agent': 'VoidDropzone-Worker/1.0' },
+  });
+  if (!upstream.ok || !upstream.body) {
+    return Response.json(
+      { ok: false, error: `Upstream asset fetch failed (${upstream.status})` },
+      { status: 502 }
+    );
+  }
+
+  const headers = new Headers();
+  headers.set('Content-Type', contentType);
+  headers.set('Content-Disposition', `attachment; filename="${downloadName}"`);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Cache-Control', 'public, max-age=300');
+  headers.set('Access-Control-Allow-Origin', '*');
+  const len = upstream.headers.get('Content-Length') || String(match.asset.size);
+  if (len) headers.set('Content-Length', len);
+
+  return new Response(upstream.body, { status: 200, headers });
+}
+
+/**
+ * Same-origin Android APK installer stream with proper `application/vnd.android.package-archive` MIME type.
+ */
+app.get('/api/releases/VoidDrop.apk', async () =>
+  streamReleaseBinary('.apk', 'application/vnd.android.package-archive', 'VoidDrop.apk')
+);
+
+/**
+ * Same-origin Windows installer stream.
+ */
+app.get('/api/releases/VoidSync-Setup.exe', async () =>
+  streamReleaseBinary('.exe', 'application/vnd.microsoft.portable-executable', 'VoidSync-Setup.exe')
+);
+
 /**
  * POST /api/auth/register-device
  * Validates ACCESS_SECRET PIN, registers/updates a PC, Android, or Web device,

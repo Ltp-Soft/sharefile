@@ -46,7 +46,11 @@ import {
 } from './lib/api';
 import { RiftCanvasOverlay } from './components/RiftCanvasOverlay';
 import { MediaStreamerModal } from './components/MediaStreamerModal';
-import { DownloadsHub } from './components/DownloadsHub';
+import { DownloadsHub, type BeforeInstallPromptEvent } from './components/DownloadsHub';
+
+function isInstallerPath(pathname: string): boolean {
+  return pathname.startsWith('/downloads') || pathname.startsWith('/install');
+}
 
 type ActiveTab = 'vault' | 'devices' | 'downloads';
 
@@ -79,8 +83,9 @@ function formatExpiry(expiresAt: number): string {
 export default function App() {
   const [session, setSession] = useState<SessionConfig | null>(() => loadSession());
   const [tab, setTab] = useState<ActiveTab>(() =>
-    window.location.pathname.startsWith('/downloads') ? 'downloads' : 'vault'
+    isInstallerPath(window.location.pathname) ? 'downloads' : 'vault'
   );
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
 
   // Login form state
   const [serverUrl, setServerUrl] = useState(() => window.location.origin);
@@ -122,7 +127,7 @@ export default function App() {
 
   const switchTab = (next: ActiveTab) => {
     setTab(next);
-    const nextPath = next === 'downloads' ? '/downloads' : '/';
+    const nextPath = next === 'downloads' ? '/install' : '/';
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
@@ -130,11 +135,29 @@ export default function App() {
 
   useEffect(() => {
     const onPop = () => {
-      setTab(window.location.pathname.startsWith('/downloads') ? 'downloads' : 'vault');
+      setTab(isInstallerPath(window.location.pathname) ? 'downloads' : 'vault');
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  const handleTriggerPwaInstall = useCallback(async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  }, [installPrompt]);
 
   const refreshData = useCallback(async () => {
     if (!session) return;
@@ -162,6 +185,63 @@ export default function App() {
     if (!session) return;
     refreshData();
   }, [session, refreshData]);
+
+  // Process PWA Web Share Target payload (?shared=1) cached by sw.js
+  useEffect(() => {
+    if (!session) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('shared') !== '1' || !('caches' in window)) return;
+
+    (async () => {
+      try {
+        const cache = await caches.open('void-share-target-v1');
+        const metaResp = await cache.match('/__void_share_meta.json');
+        if (!metaResp) return;
+        const meta = (await metaResp.json()) as {
+          title?: string;
+          text?: string;
+          url?: string;
+          fileCount?: number;
+        };
+
+        const sharedFiles: File[] = [];
+        for (let i = 0; i < (meta.fileCount || 0); i += 1) {
+          const resp = await cache.match(`/__void_share_file_${i}`);
+          if (resp) {
+            const blob = await resp.blob();
+            const rawName = resp.headers.get('X-Void-Filename');
+            const fileName = rawName ? decodeURIComponent(rawName) : `shared-${Date.now()}-${i}`;
+            sharedFiles.push(new File([blob], fileName, { type: blob.type || 'application/octet-stream' }));
+          }
+        }
+
+        if (sharedFiles.length > 0) {
+          triggerRift();
+          for (const f of sharedFiles) {
+            await uploadFileMultipart(session, f);
+          }
+        } else {
+          const combined = [meta.title, meta.url, meta.text].filter(Boolean).join('\n').trim();
+          if (combined) {
+            triggerRift();
+            const isUrl = /^https?:\/\//i.test(combined);
+            await uploadQuickText(
+              session,
+              isUrl ? `pwa-link-${Date.now()}.url` : `pwa-note-${Date.now()}.txt`,
+              combined
+            );
+          }
+        }
+
+        const keys = await cache.keys();
+        await Promise.all(keys.map((k) => cache.delete(k)));
+        window.history.replaceState({}, '', '/');
+        refreshData();
+      } catch (err) {
+        console.error('Failed consuming PWA share target:', err);
+      }
+    })();
+  }, [session, refreshData, triggerRift]);
 
   // Real-time WebSocket feed subscription
   useEffect(() => {
@@ -382,11 +462,20 @@ export default function App() {
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              Downloads (.exe / .apk)
+              Cài đặt / Tải App
             </button>
           </nav>
 
           <div className="flex items-center gap-2">
+            {installPrompt && (
+              <button
+                onClick={handleTriggerPwaInstall}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/90 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Cài Web App
+              </button>
+            )}
             <button
               onClick={() => triggerRift()}
               className="hidden items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/20 sm:inline-flex"
@@ -425,7 +514,11 @@ export default function App() {
 
       <main className="mx-auto max-w-6xl px-4 py-6">
         {tab === 'downloads' ? (
-          <DownloadsHub serverOrigin={displayOrigin} />
+          <DownloadsHub
+            serverOrigin={displayOrigin}
+            installPrompt={installPrompt}
+            onTriggerPwaInstall={handleTriggerPwaInstall}
+          />
         ) : !session ? (
           /* Auth Gate */
           <div className="mx-auto mt-8 max-w-md rounded-2xl border border-violet-500/25 bg-[#0D0D18]/90 p-6 shadow-2xl shadow-violet-950/40 backdrop-blur-xl">

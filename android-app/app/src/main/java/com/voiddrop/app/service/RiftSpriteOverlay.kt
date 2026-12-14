@@ -11,9 +11,12 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -122,6 +125,30 @@ object RiftSpriteOverlay {
         }
     }
 
+    private fun createOverlayContext(context: Context): Context {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val dm = context.getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                return context.createWindowContext(
+                    display,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    null,
+                )
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val dm = context.getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                return context.createDisplayContext(display).createWindowContext(
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    null,
+                )
+            }
+        }
+        return context
+    }
+
     private fun showOverlayView(
         context: Context,
         sheet: Bitmap,
@@ -129,8 +156,10 @@ object RiftSpriteOverlay {
         anchorY: Float?,
         durationMs: Long,
     ) {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val dm = context.resources.displayMetrics
+        val overlayCtx = runCatching { createOverlayContext(context) }.getOrDefault(context)
+        val wm = overlayCtx.getSystemService(WindowManager::class.java)
+            ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+        val dm = overlayCtx.resources.displayMetrics
         val screenW = dm.widthPixels.toFloat()
         val screenH = dm.heightPixels.toFloat()
 
@@ -147,7 +176,7 @@ object RiftSpriteOverlay {
         val top = (targetY - destH * 0.58f).coerceIn(0f, max(0f, screenH - destH))
         val destRect = RectF(left, top, left + destW, top + destH)
 
-        val spriteView = RiftCanvasView(context, sheet, cellW, cellH, destRect).apply {
+        val spriteView = RiftCanvasView(overlayCtx, sheet, cellW, cellH, destRect).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
 

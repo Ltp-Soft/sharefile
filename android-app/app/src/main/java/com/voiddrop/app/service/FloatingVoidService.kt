@@ -16,6 +16,7 @@ import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -24,6 +25,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
+import android.view.Display
 import android.view.DragEvent
 import android.view.GestureDetector
 import android.view.Gravity
@@ -35,19 +37,37 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import com.voiddrop.app.R
 import com.voiddrop.app.data.VoidPrefs
 import com.voiddrop.app.ui.ClipboardGrabActivity
 import com.voiddrop.app.ui.MainActivity
 import com.voiddrop.app.ui.ScreenCaptureConsentActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
  * Persistent edge-docked Floating Dropzone Orb (SYSTEM_ALERT_WINDOW).
- * - Single tap: Opens/closes Arcane Quick Menu on top of any app (Clipboard, Pick File, Snip, Record).
- * - Double tap: Zero-storage instant screen snip (MediaProjection -> WebP in RAM -> R2).
- * - Long press: Toggles zero-storage H.264 live stream screen recording into 5MB R2 chunks.
- * - Drag & Drop: Accepts dragged text/URLs/URIs from split-screen apps directly onto the orb.
+ * Uses a visual WindowContext (API 30+) so Windows/Overlays attach reliably across Android 11–15.
+ *
+ * Interactions:
+ * - Drag & drop to screen edges: Docks orb cleanly.
+ * - Drag & drop into center of a chat app (Zalo/Messenger): Opens Quick Menu at drop position
+ *   with 60s Rift Auto-Catch (monitors granted SAF Download/Zalo folder and beams newly saved
+ *   chat attachments straight to PC), Clipboard Push, File Picker, Snip, and Live Record.
+ * - Single tap: Toggles Quick Menu.
+ * - Double tap: Zero-storage instant screen snip.
+ * - Long press: Toggles zero-storage H.264 live stream screen recording.
+ * - System DragEvent drop: Accepts dragged text/URLs/URIs from split-screen apps.
  */
 class FloatingVoidService : Service() {
     companion object {
@@ -59,25 +79,41 @@ class FloatingVoidService : Service() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        var autoCatchActive: Boolean = false
+            private set
+
+        @Volatile
+        var lastError: String? = null
+            private set
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private lateinit var overlayContext: Context
     private lateinit var windowManager: WindowManager
     private lateinit var prefs: VoidPrefs
 
     private var orbView: VoidOrbView? = null
     private var orbParams: WindowManager.LayoutParams? = null
     private var menuView: LinearLayout? = null
+    private var autoCatchJob: Job? = null
 
     private val dimRunnable = Runnable {
-        orbView?.animate()?.alpha(0.72f)?.setDuration(350)?.start()
+        orbView?.animate()?.alpha(0.76f)?.setDuration(350)?.start()
     }
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        lastError = null
         prefs = VoidPrefs(this)
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        overlayContext = runCatching { createOverlayContext() }.getOrDefault(this)
+        windowManager = overlayContext.getSystemService(WindowManager::class.java)
+            ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+
         createNotificationChannel()
         startForegroundCompat()
         RiftSpriteOverlay.prewarm(this)
@@ -92,7 +128,7 @@ class FloatingVoidService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_REFRESH_STATE -> {
-                orbView?.setRecording(ZeroStorageCaptureService.isRecording)
+                orbView?.setStates(ZeroStorageCaptureService.isRecording, autoCatchActive)
             }
         }
         if (orbView == null) {
@@ -103,14 +139,41 @@ class FloatingVoidService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        autoCatchActive = false
+        autoCatchJob?.cancel()
         mainHandler.removeCallbacks(dimRunnable)
         dismissQuickMenu()
         orbView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         orbView = null
+        serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun createOverlayContext(): Context {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val dm = getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                return createWindowContext(
+                    display,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    null,
+                )
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val dm = getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                return createDisplayContext(display).createWindowContext(
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    null,
+                )
+            }
+        }
+        return this
+    }
 
     private fun startForegroundCompat() {
         val openIntent = PendingIntent.getActivity(
@@ -121,17 +184,22 @@ class FloatingVoidService : Service() {
         )
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_void_orb)
-            .setContentTitle("VoidDrop Orb đang chạy nổi")
-            .setContentText("Chạm: Menu nhanh · 2xChạm: Chụp Snip · Giữ: Quay R2")
+            .setContentTitle("VoidDrop Orb đang nổi")
+            .setContentText("Chạm hoặc kéo vào khung chat để gửi file lên PC")
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (err: Throwable) {
+            lastError = "FGS fallback: ${err.message}"
+            runCatching { startForeground(NOTIF_ID, notif) }
         }
     }
 
@@ -150,28 +218,30 @@ class FloatingVoidService : Service() {
 
     private fun screenBounds(): Pair<Int, Int> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val metrics = windowManager.currentWindowMetrics
-            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-            )
-            val w = (metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(320)
-            val h = (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(480)
-            return Pair(w, h)
+            val metrics = runCatching { windowManager.currentWindowMetrics }.getOrNull()
+            if (metrics != null) {
+                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                val w = (metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(320)
+                val h = (metrics.bounds.height() - insets.top - insets.bottom).coerceAtLeast(480)
+                return Pair(w, h)
+            }
         }
-        val dm = resources.displayMetrics
-        return Pair(dm.widthPixels, dm.heightPixels)
+        val dm = overlayContext.resources.displayMetrics
+        return Pair(dm.widthPixels.coerceAtLeast(320), dm.heightPixels.coerceAtLeast(480))
     }
 
     private fun attachOrbIfPermitted() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Chưa có quyền Hiển thị trên ứng dụng khác!", Toast.LENGTH_LONG).show()
+            lastError = "Chưa cấp quyền Hiển thị trên các ứng dụng khác"
             return
         }
         if (orbView != null) return
 
-        val dm = resources.displayMetrics
+        val dm = overlayContext.resources.displayMetrics
         val (screenW, screenH) = screenBounds()
-        val sizePx = (56f * dm.density).toInt()
+        val sizePx = (58f * dm.density).toInt()
         val marginPx = (10f * dm.density).toInt()
 
         val params = WindowManager.LayoutParams(
@@ -186,13 +256,13 @@ class FloatingVoidService : Service() {
             y = (screenH * 0.34f).toInt()
         }
 
-        val view = VoidOrbView(this).apply {
-            setRecording(ZeroStorageCaptureService.isRecording)
+        val view = VoidOrbView(overlayContext).apply {
+            setStates(ZeroStorageCaptureService.isRecording, autoCatchActive)
             setOnDragListener { _, event -> handleDragEvent(event) }
         }
 
         val gestureDetector = GestureDetector(
-            this,
+            overlayContext,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                     toggleQuickMenu()
@@ -246,8 +316,13 @@ class FloatingVoidService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
                         val (curW, _) = screenBounds()
-                        val center = params.x + sizePx / 2
-                        params.x = if (center < curW / 2) marginPx else curW - sizePx - marginPx
+                        val center = params.x + sizePx / 2f
+                        val droppedInCenterChat = center > curW * 0.22f && center < curW * 0.78f
+                        if (droppedInCenterChat) {
+                            // Dropped directly over a chat conversation -> open Quick Menu right here
+                            openQuickMenu()
+                        }
+                        params.x = if (center < curW / 2f) marginPx else curW - sizePx - marginPx
                         runCatching { windowManager.updateViewLayout(v, params) }
                     }
                     scheduleDim()
@@ -261,11 +336,13 @@ class FloatingVoidService : Service() {
             windowManager.addView(view, params)
             orbView = view
             orbParams = params
+            lastError = null
             scheduleDim()
         } catch (err: Throwable) {
+            lastError = "${err.javaClass.simpleName}: ${err.message}"
             Toast.makeText(
                 this,
-                "Không thể hiển thị bong bóng nổi: ${err.message}",
+                "Lỗi gắn bong bóng nổi: ${err.message}",
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -296,30 +373,40 @@ class FloatingVoidService : Service() {
         vibratePulse()
         if (menuView != null) {
             dismissQuickMenu()
-            return
+        } else {
+            openQuickMenu()
         }
+    }
+
+    private fun openQuickMenu() {
+        if (menuView != null) return
         val op = orbParams ?: return
-        val dm = resources.displayMetrics
+        val dm = overlayContext.resources.displayMetrics
         val (screenW, screenH) = screenBounds()
         val pad = (10f * dm.density).toInt()
-        val menuW = (205f * dm.density).toInt()
+        val menuW = (235f * dm.density).toInt()
 
-        val container = LinearLayout(this).apply {
+        val container = LinearLayout(overlayContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EC0D0D18"))
+                setColor(Color.parseColor("#F00D0D1A"))
                 cornerRadius = 16f * dm.density
-                setStroke((1.5f * dm.density).toInt(), Color.parseColor("#8B5CF6"))
+                setStroke((1.5f * dm.density).toInt(), Color.parseColor("#A855F7"))
             }
         }
 
         fun addMenuItem(label: String, accentHex: String, onClick: () -> Unit) {
-            val tv = TextView(this).apply {
+            val tv = TextView(overlayContext).apply {
                 text = label
                 textSize = 13f
                 setTextColor(Color.parseColor(accentHex))
-                setPadding((10f * dm.density).toInt(), (9f * dm.density).toInt(), (10f * dm.density).toInt(), (9f * dm.density).toInt())
+                setPadding(
+                    (10f * dm.density).toInt(),
+                    (9f * dm.density).toInt(),
+                    (10f * dm.density).toInt(),
+                    (9f * dm.density).toInt(),
+                )
                 setOnClickListener {
                     dismissQuickMenu()
                     onClick()
@@ -329,6 +416,12 @@ class FloatingVoidService : Service() {
         }
 
         val (cx, cy) = orbCenter()
+        addMenuItem(
+            if (autoCatchActive) "⏹ Dừng Bắt File Zalo/Chat" else "⚡ Bắt File Zalo/Chat (60s)",
+            if (autoCatchActive) "#6EE7B7" else "#A7F3D0",
+        ) {
+            toggleAutoCatch(cx, cy)
+        }
         addMenuItem("📋 Đẩy Clipboard lên PC", "#E2E8F0") {
             startActivity(
                 Intent(this, ClipboardGrabActivity::class.java).apply {
@@ -346,7 +439,7 @@ class FloatingVoidService : Service() {
                 }
             )
         }
-        addMenuItem("📸 Chụp Snip (0-Storage)", "#C4B5FD") {
+        addMenuItem("📸 Chụp Đoạn Chat (0-Storage)", "#C4B5FD") {
             onOrbDoubleTap()
         }
         addMenuItem(
@@ -363,9 +456,11 @@ class FloatingVoidService : Service() {
         val menuX = if (onRightHalf) {
             (op.x - menuW - (8f * dm.density).toInt()).coerceAtLeast(8)
         } else {
-            (op.x + (orbView?.width ?: 110) + (8f * dm.density).toInt()).coerceAtMost(screenW - menuW - 8)
+            (op.x + (orbView?.width ?: 110) + (8f * dm.density).toInt()).coerceAtMost(
+                (screenW - menuW - 8).coerceAtLeast(8)
+            )
         }
-        val menuY = op.y.coerceIn(16, (screenH - (230f * dm.density).toInt()).coerceAtLeast(16))
+        val menuY = op.y.coerceIn(16, (screenH - (280f * dm.density).toInt()).coerceAtLeast(16))
 
         val menuParams = WindowManager.LayoutParams(
             menuW,
@@ -390,6 +485,106 @@ class FloatingVoidService : Service() {
         menuView = null
     }
 
+    private fun toggleAutoCatch(anchorX: Float, anchorY: Float) {
+        if (prefs.jwt.isNullOrBlank()) {
+            Toast.makeText(this, "Hãy đăng nhập VoidDrop trước", Toast.LENGTH_SHORT).show()
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        if (autoCatchActive) {
+            autoCatchJob?.cancel()
+            autoCatchActive = false
+            orbView?.setStates(ZeroStorageCaptureService.isRecording, false)
+            Toast.makeText(this, "Đã dừng chế độ Bắt File Zalo/Chat", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val treeUriStr = prefs.watchFolderUri
+        if (treeUriStr.isNullOrBlank()) {
+            Toast.makeText(
+                this,
+                "Hãy chọn thư mục Zalo/Download 1 lần để Orb tự bắt file!",
+                Toast.LENGTH_LONG,
+            ).show()
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.EXTRA_PICK_WATCH_FOLDER, true)
+                }
+            )
+            return
+        }
+
+        val treeUri = Uri.parse(treeUriStr)
+        autoCatchActive = true
+        orbView?.setStates(ZeroStorageCaptureService.isRecording, true)
+        Toast.makeText(
+            this,
+            "Orb đang canh 60s! Bấm Lưu/Tải file trong Zalo để tự đẩy sang PC.",
+            Toast.LENGTH_LONG,
+        ).show()
+
+        autoCatchJob?.cancel()
+        autoCatchJob = serviceScope.launch {
+            val seen = snapshotFolder(treeUri).toMutableMap()
+            val deadline = System.currentTimeMillis() + 60_000L
+
+            while (isActive && autoCatchActive && System.currentTimeMillis() < deadline) {
+                delay(1500L)
+                val current = snapshotFolder(treeUri)
+                val newlySaved = mutableListOf<Uri>()
+                for ((uri, mod) in current) {
+                    val prevMod = seen[uri]
+                    if (prevMod == null || mod > prevMod) {
+                        seen[uri] = mod
+                        newlySaved.add(uri)
+                    }
+                }
+                if (newlySaved.isNotEmpty()) {
+                    delay(500L) // allow chat app to finish flushing file
+                    val svcIntent = Intent(this@FloatingVoidService, QuickUploadService::class.java).apply {
+                        putExtra(QuickUploadService.EXTRA_ANCHOR_X, anchorX)
+                        putExtra(QuickUploadService.EXTRA_ANCHOR_Y, anchorY)
+                        val clip = ClipData.newUri(contentResolver, "VoidAutoCatch", newlySaved[0])
+                        for (i in 1 until newlySaved.size) {
+                            clip.addItem(ClipData.Item(newlySaved[i]))
+                        }
+                        clipData = clip
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    withContext(Dispatchers.Main) {
+                        ContextCompat.startForegroundService(this@FloatingVoidService, svcIntent)
+                    }
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                autoCatchActive = false
+                orbView?.setStates(ZeroStorageCaptureService.isRecording, false)
+            }
+        }
+    }
+
+    private fun snapshotFolder(treeUri: Uri): Map<Uri, Long> {
+        val result = LinkedHashMap<Uri, Long>()
+        val root = runCatching { DocumentFile.fromTreeUri(this, treeUri) }.getOrNull() ?: return result
+        fun walk(dir: DocumentFile, depth: Int) {
+            if (depth > 2) return
+            for (child in runCatching { dir.listFiles() }.getOrDefault(emptyArray())) {
+                if (child.isDirectory) {
+                    walk(child, depth + 1)
+                } else if (child.isFile && child.length() > 0L) {
+                    val name = child.name?.lowercase().orEmpty()
+                    if (!name.endsWith(".tmp") && !name.endsWith(".part") && !name.endsWith(".crdownload")) {
+                        result[child.uri] = child.lastModified()
+                    }
+                }
+            }
+        }
+        walk(root, 0)
+        return result
+    }
+
     private fun onOrbDoubleTap() {
         if (prefs.jwt.isNullOrBlank()) {
             Toast.makeText(this, "Hãy đăng nhập VoidDrop trước", Toast.LENGTH_SHORT).show()
@@ -403,7 +598,7 @@ class FloatingVoidService : Service() {
                 putExtra(ZeroStorageCaptureService.EXTRA_ANCHOR_X, cx)
                 putExtra(ZeroStorageCaptureService.EXTRA_ANCHOR_Y, cy)
             }
-            startForegroundService(intent)
+            ContextCompat.startForegroundService(this, intent)
         } else {
             val consent = Intent(this, ScreenCaptureConsentActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -426,7 +621,7 @@ class FloatingVoidService : Service() {
                 putExtra(ZeroStorageCaptureService.EXTRA_ANCHOR_Y, cy)
             }
             startService(stopIntent)
-            orbView?.setRecording(false)
+            orbView?.setStates(false, autoCatchActive)
             return
         }
 
@@ -436,8 +631,8 @@ class FloatingVoidService : Service() {
                 putExtra(ZeroStorageCaptureService.EXTRA_ANCHOR_X, cx)
                 putExtra(ZeroStorageCaptureService.EXTRA_ANCHOR_Y, cy)
             }
-            startForegroundService(recIntent)
-            orbView?.setRecording(true)
+            ContextCompat.startForegroundService(this, recIntent)
+            orbView?.setStates(true, autoCatchActive)
         } else {
             val consent = Intent(this, ScreenCaptureConsentActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -492,7 +687,7 @@ class FloatingVoidService : Service() {
                             putExtra(QuickUploadService.EXTRA_TEXT_PAYLOAD, texts.joinToString("\n"))
                         }
                     }
-                    startForegroundService(svcIntent)
+                    ContextCompat.startForegroundService(this, svcIntent)
                 }
                 scheduleDim()
                 return true
@@ -509,14 +704,16 @@ class FloatingVoidService : Service() {
 
     private class VoidOrbView(context: Context) : View(context) {
         private var recording = false
+        private var catching = false
         private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 5f
+            strokeWidth = 5.5f
         }
 
-        fun setRecording(active: Boolean) {
-            recording = active
+        fun setStates(isRecording: Boolean, isAutoCatch: Boolean) {
+            recording = isRecording
+            catching = isAutoCatch
             invalidate()
         }
 
@@ -530,16 +727,28 @@ class FloatingVoidService : Service() {
                 cy,
                 radius,
                 intArrayOf(
-                    if (recording) Color.parseColor("#FB7185") else Color.parseColor("#C084FC"),
-                    if (recording) Color.parseColor("#881337") else Color.parseColor("#4C1D95"),
-                    Color.parseColor("#090612"),
+                    when {
+                        recording -> Color.parseColor("#FB7185")
+                        catching -> Color.parseColor("#34D399")
+                        else -> Color.parseColor("#D8B4FE")
+                    },
+                    when {
+                        recording -> Color.parseColor("#881337")
+                        catching -> Color.parseColor("#065F46")
+                        else -> Color.parseColor("#CC5B21B6")
+                    },
+                    Color.parseColor("#B8090612"),
                 ),
-                floatArrayOf(0f, 0.55f, 1f),
+                floatArrayOf(0f, 0.58f, 1f),
                 Shader.TileMode.CLAMP,
             )
             canvas.drawCircle(cx, cy, radius, corePaint)
 
-            ringPaint.color = if (recording) Color.parseColor("#F43F5E") else Color.parseColor("#22D3EE")
+            ringPaint.color = when {
+                recording -> Color.parseColor("#F43F5E")
+                catching -> Color.parseColor("#10B981")
+                else -> Color.parseColor("#22D3EE")
+            }
             canvas.drawCircle(cx, cy, radius - 2f, ringPaint)
         }
     }

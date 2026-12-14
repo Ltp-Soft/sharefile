@@ -80,9 +80,11 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_PICKER = "open_picker"
+        const val EXTRA_PICK_WATCH_FOLDER = "pick_watch_folder"
     }
 
     private var openPickerSignal = mutableIntStateOf(0)
+    private var openFolderSignal = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,11 +98,14 @@ class MainActivity : ComponentActivity() {
         }
 
         if (prefs.floatingEnabled && Settings.canDrawOverlays(this)) {
-            startForegroundService(Intent(this, FloatingVoidService::class.java))
+            ContextCompat.startForegroundService(this, Intent(this, FloatingVoidService::class.java))
         }
 
         if (intent?.getBooleanExtra(EXTRA_OPEN_PICKER, false) == true) {
             openPickerSignal.intValue += 1
+        }
+        if (intent?.getBooleanExtra(EXTRA_PICK_WATCH_FOLDER, false) == true) {
+            openFolderSignal.intValue += 1
         }
 
         setContent {
@@ -113,7 +118,7 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF07070D)) {
-                    VoidDropScreen(prefs, openPickerSignal.intValue)
+                    VoidDropScreen(prefs, openPickerSignal.intValue, openFolderSignal.intValue)
                 }
             }
         }
@@ -124,11 +129,14 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_OPEN_PICKER, false)) {
             openPickerSignal.intValue += 1
         }
+        if (intent.getBooleanExtra(EXTRA_PICK_WATCH_FOLDER, false)) {
+            openFolderSignal.intValue += 1
+        }
     }
 }
 
 @Composable
-private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
+private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int, openFolderTrigger: Int) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -146,6 +154,8 @@ private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var notifListenerGranted by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
     var orbRunning by remember { mutableStateOf(FloatingVoidService.isRunning) }
+    var orbError by remember { mutableStateOf(FloatingVoidService.lastError) }
+    var watchFolderUri by remember { mutableStateOf(prefs.watchFolderUri) }
     var fastRift by remember { mutableStateOf(prefs.fastRiftAnimation) }
     var interceptZalo by remember { mutableStateOf(prefs.interceptZalo) }
     var interceptMessenger by remember { mutableStateOf(prefs.interceptMessenger) }
@@ -180,9 +190,35 @@ private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
         }
     }
 
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            prefs.watchFolderUri = uri.toString()
+            watchFolderUri = uri.toString()
+            Toast.makeText(
+                context,
+                "Đã cấp quyền thư mục! Kéo Orb vào khung chat để tự bắt file mới.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     LaunchedEffect(openPickerTrigger) {
         if (openPickerTrigger > 0 && !jwt.isNullOrBlank()) {
             pickerLauncher.launch("*/*")
+        }
+    }
+
+    LaunchedEffect(openFolderTrigger) {
+        if (openFolderTrigger > 0) {
+            folderLauncher.launch(null)
         }
     }
 
@@ -194,9 +230,10 @@ private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
                 overlayGranted = canOverlay
                 notifListenerGranted = isNotificationListenerEnabled(context)
                 if (canOverlay && prefs.floatingEnabled && !FloatingVoidService.isRunning) {
-                    context.startForegroundService(Intent(context, FloatingVoidService::class.java))
+                    ContextCompat.startForegroundService(context, Intent(context, FloatingVoidService::class.java))
                 }
                 orbRunning = FloatingVoidService.isRunning || (canOverlay && prefs.floatingEnabled)
+                orbError = FloatingVoidService.lastError
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -223,7 +260,7 @@ private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
             ) {
                 Column {
                     Text("VOID DROPZONE", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("Zero-Storage Android Power App v1.1", fontSize = 12.sp, color = Color(0xFF94A3B8))
+                    Text("Zero-Storage Android Power App v1.2", fontSize = 12.sp, color = Color(0xFF94A3B8))
                 }
                 if (!jwt.isNullOrBlank()) {
                     OutlinedButton(onClick = {
@@ -331,8 +368,9 @@ private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
                                         Toast.makeText(context, "Đã tắt Void Orb", Toast.LENGTH_SHORT).show()
                                     } else {
                                         prefs.floatingEnabled = true
-                                        context.startForegroundService(Intent(context, FloatingVoidService::class.java))
+                                        ContextCompat.startForegroundService(context, Intent(context, FloatingVoidService::class.java))
                                         orbRunning = true
+                                        orbError = FloatingVoidService.lastError
                                         Toast.makeText(context, "Đã bật bong bóng nổi Void Orb!", Toast.LENGTH_SHORT).show()
                                     }
                                 },
@@ -370,6 +408,24 @@ private fun VoidDropScreen(prefs: VoidPrefs, openPickerTrigger: Int) {
                                 fastRift = it
                                 prefs.fastRiftAnimation = it
                             })
+                        }
+
+                        orbError?.let { err ->
+                            Text("Chẩn đoán Overlay: $err", color = Color(0xFFFCA5A5), fontSize = 11.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = { folderLauncher.launch(null) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (watchFolderUri != null) {
+                                    "3. Thư mục Zalo / Download: ĐÃ CẤP (Chạm để đổi)"
+                                } else {
+                                    "3. Chọn thư mục Zalo / Download (Bắt file khi kéo Orb)"
+                                },
+                                fontSize = 11.sp,
+                            )
                         }
 
                         OutlinedButton(

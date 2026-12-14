@@ -49,6 +49,10 @@ class VoidPrefs(context: Context) {
         get() = prefs.getBoolean("fast_rift_animation", false)
         set(value) = prefs.edit().putBoolean("fast_rift_animation", value).apply()
 
+    var watchFolderUri: String?
+        get() = prefs.getString("watch_folder_uri", null)
+        set(value) = prefs.edit().putString("watch_folder_uri", value).apply()
+
     fun isPackageMonitored(pkg: String): Boolean = when (pkg) {
         "com.zing.zalo" -> interceptZalo
         "com.facebook.orca" -> interceptMessenger

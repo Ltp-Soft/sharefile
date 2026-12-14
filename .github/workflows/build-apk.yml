@@ -83,7 +83,7 @@ jobs:
             --ks-key-alias "$KS_ALIAS" \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
-            --v3-signing-enabled true \
+            --v3-signing-enabled false \
             --out VoidDrop.apk \
             /tmp/app-release-aligned.apk
 
